@@ -1,0 +1,16 @@
+# Gradle
+.gradle/
+build/
+app/build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+
+# Mac OS
+.DS_Store
+**/.DS_Store
+
+# NDK / CMake build cache
+app/.cxx/
