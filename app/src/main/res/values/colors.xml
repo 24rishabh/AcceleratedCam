@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Core palette -->
+    <color name="bg_primary">#FF08080F</color>
+    <color name="bg_surface">#FF10101C</color>
+    <color name="bg_card">#FF181828</color>
+    <color name="bg_elevated">#FF222236</color>
+
+    <!-- Accent -->
+    <color name="accent_cyan">#FF00E5CC</color>
+    <color name="accent_blue">#FF4D8CFF</color>
+    <color name="accent_purple">#FF9D6CFF</color>
+    <color name="accent_amber">#FFFFC14D</color>
+    <color name="accent_rose">#FFFF5C8A</color>
+    <color name="accent_green">#FF00DC82</color>
+
+    <!-- Text -->
+    <color name="text_primary">#FFECEFF4</color>
+    <color name="text_secondary">#FF8890A4</color>
+    <color name="text_tertiary">#FF555B6E</color>
+
+    <!-- Status -->
+    <color name="status_good">#FF00DC82</color>
+    <color name="status_warn">#FFFFC14D</color>
+    <color name="status_bad">#FFFF5C8A</color>
+
+    <!-- Borders -->
+    <color name="border_subtle">#FF2A2A3E</color>
+</resources>
