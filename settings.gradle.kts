@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AcceleratedCam"
-include ':app'
+rootProject.name = "AccelerateApp"
+include(":app")

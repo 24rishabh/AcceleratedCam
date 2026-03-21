@@ -7,12 +7,20 @@ import android.view.View
 import com.cod7001.accelerate.processing.ExecutionMode
 import java.util.Locale
 
-
+/**
+ * Redesigned performance dashboard with:
+ *  - Floating card layout with rounded corners
+ *  - Large hero FPS metric
+ *  - Mini sparkline graphs for FPS and latency history
+ *  - Color-coded status indicators with glow
+ *  - Utilization pill badges
+ *  - Clean typographic hierarchy
+ */
 class PerformanceDashboard @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
-) : View(context, attrs, defStyleAttr){
+) : View(context, attrs, defStyleAttr) {
 
     // ── Public state ──────────────────────────────────────────
     var metrics: MetricsTracker = MetricsTracker()

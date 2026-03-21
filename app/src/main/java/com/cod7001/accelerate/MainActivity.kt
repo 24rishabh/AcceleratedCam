@@ -25,6 +25,13 @@ import java.util.concurrent.Executors
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 
+/**
+ * Main activity: fullscreen processed output with PiP camera preview
+ * and floating performance dashboard overlay.
+ *
+ * Phase 2: SIMD button enabled, runtime mode switching between
+ * Baseline (Kotlin) and SIMD (ARM NEON) paths.
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
