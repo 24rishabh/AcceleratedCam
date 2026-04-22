@@ -4,24 +4,6 @@ import android.graphics.Bitmap
 import com.cod7001.accelerate.camera.RawFrame
 import java.util.concurrent.Executors
 
-/**
- * Hybrid processor: TRUE parallel SIMD + GPU via pipeline parallelism across frames.
- *
- * On every frame, both pieces of hardware work SIMULTANEOUSLY:
- *   - Worker thread (CPU/NEON): YUV → Gray (packed bytes) for frame N → ring[N%2]
- *   - Main thread   (GPU):       Unpack + Blur 3× + Sobel + Threshold on frame N−1
- *   - Join worker before returning
- *
- * Per-frame wall-clock ≈ max(SIMD_YUVGray, GPU_blurSobel), not sum.
- * Trade: 1 frame of display latency (returned bitmap is from frame N−1).
- *
- * Gray buffers are ByteArrays (1 byte/pixel) — 4× less data to hand to the
- * GPU than the previous IntArray-per-pixel layout. The GPU unpacks the
- * packed bytes into its uint32-per-pixel working format in a single
- * lightweight compute dispatch before Sobel.
- *
- * Falls back to serial path for the very first frame (no previous gray yet).
- */
 class HybridProcessor(
     private val simd: SimdProcessor,
     private val gpu: GpuProcessor
