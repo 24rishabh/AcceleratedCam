@@ -2,10 +2,14 @@ package com.cod7001.accelerate.dashboard
 
 import com.cod7001.accelerate.processing.ExecutionMode
 
+<<<<<<< Updated upstream
 /**
  * Collects per-frame performance metrics with EMA smoothing
  * and maintains a ring buffer of recent values for sparkline rendering.
  */
+=======
+
+>>>>>>> Stashed changes
 class MetricsTracker {
 
     companion object {
@@ -101,4 +105,8 @@ class MetricsTracker {
     fun historyCount(): Int = if (historyFilled) HISTORY_SIZE else historyIndex
 
     private fun ema(old: Double, new: Double): Double = old + EMA_ALPHA * (new - old)
+<<<<<<< Updated upstream
 }
+=======
+}
+>>>>>>> Stashed changes
