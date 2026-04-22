@@ -1,47 +1,65 @@
 package com.cod7001.accelerate.processing
 
-object NeonBridge {
+import android.graphics.Bitmap
+import com.cod7001.accelerate.camera.RawFrame
 
-    init {
-        System.loadLibrary("accelerate_native")
+
+class SimdProcessor : FrameProcessor {
+
+    override val mode = ExecutionMode.SIMD
+
+    // Pre-allocated output buffer (resized lazily)
+    private var outputPixels: IntArray = IntArray(0)
+    private var cachedWidth = 0
+    private var cachedHeight = 0
+
+    /**
+     * Process a raw YUV frame entirely in native NEON code.
+     * Returns an ARGB_8888 Bitmap with the Sobel edge map.
+     */
+    fun processRaw(frame: RawFrame): Bitmap {
+        val w = frame.width
+        val h = frame.height
+        ensureBuffer(w, h)
+
+        // Entire pipeline in native code (YUV → gray → Sobel)
+        val heavy = if (KernelConfig.activeKernel == KernelConfig.Kernel.HEAVY) 1 else 0
+        NeonBridge.processYuvSobelNeon(
+            frame.yPlane, frame.yStride,
+            frame.uPlane, frame.uStride,
+            frame.vPlane, frame.vStride,
+            frame.uvPixelStride,
+            outputPixels,
+            w, h,
+            heavy
+        )
+
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        output.setPixels(outputPixels, 0, w, 0, 0, w, h)
+        return output
     }
 
-    /**
-     * Full YUV → Sobel pipeline in native NEON code.
-     * Avoids all Bitmap intermediate objects.
-     *
-     * @param yPlane       raw Y plane bytes
-     * @param yStride      row stride of Y plane
-     * @param uPlane       raw U plane bytes
-     * @param uStride      row stride of U plane
-     * @param vPlane       raw V plane bytes
-     * @param vStride      row stride of V plane
-     * @param uvPixelStride pixel stride of U/V planes (1 = planar, 2 = interleaved)
-     * @param outputPixels pre-allocated IntArray of size width*height (filled with ARGB)
-     * @param width        frame width
-     * @param height       frame height
-     */
-    @JvmStatic
-    external fun processYuvSobelNeon(
-        yPlane: ByteArray, yStride: Int,
-        uPlane: ByteArray, uStride: Int,
-        vPlane: ByteArray, vStride: Int,
-        uvPixelStride: Int,
-        outputPixels: IntArray,
-        width: Int, height: Int
-    )
+    override fun process(input: Bitmap): Bitmap {
+        val w = input.width
+        val h = input.height
+        ensureBuffer(w, h)
 
-    /**
-     * ARGB bitmap pixels → Sobel edge detection in NEON.
-     * Used as an alternative when the frame is already in ARGB format.
-     */
-    @JvmStatic
-    external fun processBitmapSobelNeon(
-        inputPixels: IntArray,
-        outputPixels: IntArray,
-        width: Int, height: Int
-    )
+        val inputPixels = IntArray(w * h)
+        input.getPixels(inputPixels, 0, w, 0, 0, w, h)
 
-    @JvmStatic
-    external fun isNeonAvailable(): Boolean
+        NeonBridge.processBitmapSobelNeon(inputPixels, outputPixels, w, h)
+
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        output.setPixels(outputPixels, 0, w, 0, 0, w, h)
+        return output
+    }
+
+    private fun ensureBuffer(w: Int, h: Int) {
+        if (w != cachedWidth || h != cachedHeight) {
+            outputPixels = IntArray(w * h)
+            cachedWidth = w
+            cachedHeight = h
+        }
+    }
 }
+
