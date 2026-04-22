@@ -22,14 +22,16 @@ class SimdProcessor : FrameProcessor {
         val h = frame.height
         ensureBuffer(w, h)
 
-        // Entire pipeline in native code (YUV → gray → Sobel)
+        
+        val heavy = if (KernelConfig.activeKernel == KernelConfig.Kernel.HEAVY) 1 else 0
         NeonBridge.processYuvSobelNeon(
             frame.yPlane, frame.yStride,
             frame.uPlane, frame.uStride,
             frame.vPlane, frame.vStride,
             frame.uvPixelStride,
             outputPixels,
-            w, h
+            w, h,
+            heavy
         )
 
         val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -64,3 +66,4 @@ class SimdProcessor : FrameProcessor {
         }
     }
 }
+
