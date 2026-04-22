@@ -1,6 +1,8 @@
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -8,8 +10,6 @@
 #else
 #define USE_NEON 0
 #endif
-
-
 
 void yuv420_to_argb_neon(
     const uint8_t* y_plane, int y_stride,
@@ -139,7 +139,6 @@ void yuv420_to_argb_neon(
 #endif
 }
 
-
 void argb_to_gray_neon(
     const uint32_t* argb_in,
     uint8_t* gray_out,
@@ -223,7 +222,6 @@ void sobel_edge_neon(
 
         /* NEON: process 8 pixels per iteration */
         for (; x + 8 < width - 1; x += 8) {
-
             /* Load row above: positions [x-1], [x], [x+1] shifted */
             uint16x8_t a_l = vmovl_u8(vld1_u8(row_above + x - 1));  /* [x-1..x+6] */
             uint16x8_t a_m = vmovl_u8(vld1_u8(row_above + x));      /* [x..x+7]   */
@@ -238,15 +236,12 @@ void sobel_edge_neon(
             uint16x8_t b_m = vmovl_u8(vld1_u8(row_below + x));
             uint16x8_t b_r = vmovl_u8(vld1_u8(row_below + x + 1));
 
-            /*
-             * Gx = -a_l + a_r - 2*c_l + 2*c_r - b_l + b_r
-             *    = (a_r + 2*c_r + b_r) - (a_l + 2*c_l + b_l)
-             */
             int16x8_t gx_pos = vreinterpretq_s16_u16(
                 vaddq_u16(vaddq_u16(a_r, b_r), vshlq_n_u16(c_r, 1)));
             int16x8_t gx_neg = vreinterpretq_s16_u16(
                 vaddq_u16(vaddq_u16(a_l, b_l), vshlq_n_u16(c_l, 1)));
             int16x8_t gx = vsubq_s16(gx_pos, gx_neg);
+
 
             int16x8_t gy_pos = vreinterpretq_s16_u16(
                 vaddq_u16(vaddq_u16(b_l, b_r), vshlq_n_u16(b_m, 1)));
@@ -313,24 +308,280 @@ void sobel_edge_neon(
 #endif
 }
 
+/* Persistent horizontal-pass scratch (resized lazily) */
+static uint16_t* s_blur_htmp = NULL;
+static int       s_blur_htmp_px = 0;
+
+static void ensure_blur_htmp(int pixels) {
+    if (s_blur_htmp_px < pixels) {
+        free(s_blur_htmp);
+        s_blur_htmp = (uint16_t*)malloc((size_t)pixels * sizeof(uint16_t));
+        s_blur_htmp_px = pixels;
+    }
+}
+
+void gaussian_blur_5x5(
+    const uint8_t* gray_in,
+    uint8_t* gray_out,
+    int width, int height)
+{
+    /* Border 2px on all sides: pass-through from input (matches scalar semantics). */
+    memcpy(gray_out, gray_in, (size_t)width * height);
+
+#if USE_NEON
+    ensure_blur_htmp(width * height);
+    uint16_t* htmp = s_blur_htmp;
+
+    /* ── Horizontal pass: uint8 → uint16, only interior columns x∈[2, width-3] ── */
+    for (int y = 0; y < height; y++) {
+        const uint8_t* row = gray_in + y * width;
+        uint16_t* tmp_row = htmp + y * width;
+
+        int x = 2;
+        /* NEON: 8 pixels/iteration. Writes tmp_row[x..x+7]; last NEON x satisfies x+7 ≤ width-3. */
+        for (; x + 7 < width - 2; x += 8) {
+            uint16x8_t p_m2 = vmovl_u8(vld1_u8(row + x - 2));
+            uint16x8_t p_m1 = vmovl_u8(vld1_u8(row + x - 1));
+            uint16x8_t p_0  = vmovl_u8(vld1_u8(row + x    ));
+            uint16x8_t p_p1 = vmovl_u8(vld1_u8(row + x + 1));
+            uint16x8_t p_p2 = vmovl_u8(vld1_u8(row + x + 2));
+
+            /* sum = 1·p_m2 + 4·p_m1 + 6·p_0 + 4·p_p1 + 1·p_p2  (max 16·255 = 4080) */
+            uint16x8_t sum = p_m2;
+            sum = vmlaq_n_u16(sum, p_m1, 4);
+            sum = vmlaq_n_u16(sum, p_0,  6);
+            sum = vmlaq_n_u16(sum, p_p1, 4);
+            sum = vaddq_u16(sum, p_p2);
+
+            vst1q_u16(tmp_row + x, sum);
+        }
+
+        /* Scalar tail for interior cols */
+        for (; x < width - 2; x++) {
+            int s = row[x-2] + 4*row[x-1] + 6*row[x] + 4*row[x+1] + row[x+2];
+            tmp_row[x] = (uint16_t)s;
+        }
+        /* Border cols (x=0,1,width-2,width-1) in tmp_row are never read by the vertical pass */
+    }
+
+    /* ── Vertical pass: uint16 → uint8 (with >> 8), only interior pixels ── */
+    for (int y = 2; y < height - 2; y++) {
+        const uint16_t* r_m2 = htmp + (y - 2) * width;
+        const uint16_t* r_m1 = htmp + (y - 1) * width;
+        const uint16_t* r_0  = htmp + y * width;
+        const uint16_t* r_p1 = htmp + (y + 1) * width;
+        const uint16_t* r_p2 = htmp + (y + 2) * width;
+        uint8_t* out_row = gray_out + y * width;
+
+        int x = 2;
+        /* NEON: 8 pixels/iteration, writes out_row[x..x+7] inside interior */
+        for (; x + 7 < width - 2; x += 8) {
+            uint16x8_t v_m2 = vld1q_u16(r_m2 + x);
+            uint16x8_t v_m1 = vld1q_u16(r_m1 + x);
+            uint16x8_t v_0  = vld1q_u16(r_0  + x);
+            uint16x8_t v_p1 = vld1q_u16(r_p1 + x);
+            uint16x8_t v_p2 = vld1q_u16(r_p2 + x);
+
+            /* sum = 1·v_m2 + 4·v_m1 + 6·v_0 + 4·v_p1 + 1·v_p2  (max 16·4080 = 65280, fits u16) */
+            uint16x8_t sum = v_m2;
+            sum = vmlaq_n_u16(sum, v_m1, 4);
+            sum = vmlaq_n_u16(sum, v_0,  6);
+            sum = vmlaq_n_u16(sum, v_p1, 4);
+            sum = vaddq_u16(sum, v_p2);
+
+            /* /256 and narrow to uint8 */
+            vst1_u8(out_row + x, vshrn_n_u16(sum, 8));
+        }
+
+        /* Scalar tail */
+        for (; x < width - 2; x++) {
+            int s = r_m2[x] + 4*r_m1[x] + 6*r_0[x] + 4*r_p1[x] + r_p2[x];
+            out_row[x] = (uint8_t)(s >> 8);
+        }
+    }
+
+#else
+    /* Scalar fallback (x86 emulator): still separable */
+    uint16_t* htmp = (uint16_t*)malloc((size_t)width * height * sizeof(uint16_t));
+
+    for (int y = 0; y < height; y++) {
+        const uint8_t* row = gray_in + y * width;
+        uint16_t* tmp_row = htmp + y * width;
+        for (int x = 2; x < width - 2; x++) {
+            int s = row[x-2] + 4*row[x-1] + 6*row[x] + 4*row[x+1] + row[x+2];
+            tmp_row[x] = (uint16_t)s;
+        }
+    }
+
+    for (int y = 2; y < height - 2; y++) {
+        const uint16_t* r_m2 = htmp + (y - 2) * width;
+        const uint16_t* r_m1 = htmp + (y - 1) * width;
+        const uint16_t* r_0  = htmp + y * width;
+        const uint16_t* r_p1 = htmp + (y + 1) * width;
+        const uint16_t* r_p2 = htmp + (y + 2) * width;
+        uint8_t* out_row = gray_out + y * width;
+        for (int x = 2; x < width - 2; x++) {
+            int s = r_m2[x] + 4*r_m1[x] + 6*r_0[x] + 4*r_p1[x] + r_p2[x];
+            out_row[x] = (uint8_t)(s >> 8);
+        }
+    }
+
+    free(htmp);
+#endif
+}
+
+
+/* 4b. Bilateral 5×5 filter (edge-preserving smoothing)
+ */
+
+static const int BILATERAL_SPATIAL_5x5[25] = {
+     1,  4,  6,  4,  1,
+     4, 16, 24, 16,  4,
+     6, 24, 36, 24,  6,
+     4, 16, 24, 16,  4,
+     1,  4,  6,  4,  1
+};
+
+static uint8_t s_range_lut[256];
+static int s_range_lut_ready = 0;
+
+static void ensure_range_lut(void) {
+    if (s_range_lut_ready) return;
+    /* σ = 32  ⇒  denom = 2σ² = 2048 */
+    const double denom = 2.0 * 32.0 * 32.0;
+    for (int d = 0; d < 256; d++) {
+        double v = 255.0 * exp(-((double)d * (double)d) / denom);
+        int iv = (int)(v + 0.5);
+        if (iv < 0) iv = 0;
+        if (iv > 255) iv = 255;
+        s_range_lut[d] = (uint8_t)iv;
+    }
+    s_range_lut_ready = 1;
+}
+
+void bilateral_5x5(
+    const uint8_t* gray_in,
+    uint8_t* gray_out,
+    int width, int height)
+{
+    ensure_range_lut();
+
+    /* Border 2px on all sides: pass-through from input. */
+    memcpy(gray_out, gray_in, (size_t)width * height);
+
+    for (int y = 2; y < height - 2; y++) {
+        for (int x = 2; x < width - 2; x++) {
+            int center = gray_in[y * width + x];
+            int sum = 0;
+            int wsum = 0;
+            int si = 0;
+
+            for (int dy = -2; dy <= 2; dy++) {
+                const uint8_t* row = gray_in + (y + dy) * width;
+                for (int dx = -2; dx <= 2; dx++) {
+                    int px = row[x + dx];
+                    int d = px - center;
+                    if (d < 0) d = -d;
+                    int wr = s_range_lut[d];
+                    int ws = BILATERAL_SPATIAL_5x5[si++];
+                    int w = ws * wr;
+                    sum += w * px;
+                    wsum += w;
+                }
+            }
+
+            /* wsum is always ≥ 36·255 = 9180, never zero. */
+            gray_out[y * width + x] = (uint8_t)(sum / wsum);
+        }
+    }
+}
+
+
+void threshold_neon(
+    uint32_t* argb_buf,
+    int num_pixels,
+    uint8_t thresh)
+{
+#if USE_NEON
+    uint8_t* buf = (uint8_t*)argb_buf;
+    uint8x16_t vthresh = vdupq_n_u8(thresh);
+    uint8x16_t v255 = vdupq_n_u8(255);
+    uint8x16_t vzero = vdupq_n_u8(0);
+
+    int i = 0;
+    /* Process 16 pixels (64 bytes) at a time */
+    for (; i + 15 < num_pixels; i += 16) {
+        uint8_t* p = buf + i * 4;
+        /* Load 16 BGRA pixels */
+        uint8x16x4_t px = vld4q_u8(p);
+        /* Use the B channel (same as G,R for grayscale) for comparison */
+        uint8x16_t mag = px.val[0];
+        /* Compare: mag > thresh? */
+        uint8x16_t mask = vcgtq_u8(mag, vthresh);
+        /* Select 255 or 0 */
+        uint8x16_t result = vbslq_u8(mask, v255, vzero);
+        /* Write back all channels */
+        px.val[0] = result;  /* B */
+        px.val[1] = result;  /* G */
+        px.val[2] = result;  /* R */
+        /* val[3] alpha stays 255 */
+        vst4q_u8(p, px);
+    }
+
+    /* Scalar tail */
+    for (; i < num_pixels; i++) {
+        uint8_t* p = buf + i * 4;
+        uint8_t mag = p[0];
+        uint8_t val = (mag > thresh) ? 255 : 0;
+        p[0] = p[1] = p[2] = val;
+    }
+#else
+    uint8_t* buf = (uint8_t*)argb_buf;
+    for (int i = 0; i < num_pixels; i++) {
+        uint8_t* p = buf + i * 4;
+        uint8_t mag = p[0];
+        uint8_t val = (mag > thresh) ? 255 : 0;
+        p[0] = p[1] = p[2] = val;
+    }
+#endif
+}
+
+
+/* ═══════════════════════════════════════════════════════════════
+ *  6. Combined pipeline with kernel selection:
+ *     Light: YUV → ARGB → Grayscale → Sobel
+ *     Heavy: YUV → ARGB → Grayscale → Gaussian 5×5 → Sobel → Threshold
+ * ═══════════════════════════════════════════════════════════════ */
+
 void process_yuv_sobel_neon(
     const uint8_t* y_plane, int y_stride,
     const uint8_t* u_plane, int u_stride,
     const uint8_t* v_plane, int v_stride,
     int uv_pixel_stride,
     uint32_t* argb_out,
-    uint32_t* argb_temp,   /* scratch buffer, width*height uint32s */
-    uint8_t* gray_temp,    /* scratch buffer, width*height bytes */
-    int width, int height)
+    uint32_t* argb_temp,
+    uint8_t* gray_temp,
+    int width, int height,
+    int use_heavy)
 {
-    /* Step 1: YUV → ARGB (NEON-accelerated) */
+    /* Step 1: YUV → ARGB */
     yuv420_to_argb_neon(y_plane, y_stride, u_plane, u_stride,
                         v_plane, v_stride, uv_pixel_stride,
                         argb_temp, width, height);
 
-    /* Step 2: ARGB → Grayscale (NEON-accelerated) */
+    /* Step 2: ARGB → Grayscale */
     argb_to_gray_neon(argb_temp, gray_temp, width * height);
 
-    /* Step 3: Sobel edge detection (NEON-accelerated) */
-    sobel_edge_neon(gray_temp, argb_out, width, height);
+    if (use_heavy) {
+        /* Heavy: Bilateral 5×5 → Sobel → Threshold.
+         * The bilateral step is intentionally scalar (range-LUT gather
+         * does not vectorize on NEON) — see bilateral_5x5 above. */
+        uint8_t* filtered = (uint8_t*)argb_temp;
+        bilateral_5x5(gray_temp, filtered, width, height);
+        sobel_edge_neon(filtered, argb_out, width, height);
+        threshold_neon(argb_out, width * height, 50);
+    } else {
+        /* Light: Sobel only */
+        sobel_edge_neon(gray_temp, argb_out, width, height);
+    }
 }
