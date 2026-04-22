@@ -1,237 +1,81 @@
-<?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@color/bg_primary">
+package com.cod7001.accelerate.processing
 
-<<<<<<< Updated upstream
-    <!-- ═══ Processed output (full screen background) ═══ -->
-    <ImageView
-        android:id="@+id/processedView"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:scaleType="centerCrop"
-        android:background="@color/bg_primary"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintBottom_toTopOf="@id/bottomBar" />
+import android.graphics.Bitmap
+import com.cod7001.accelerate.camera.RawFrame
 
-    <!-- ═══ Camera preview (PiP corner) ═══ -->
-    <androidx.cardview.widget.CardView
-        android:id="@+id/previewCard"
-        android:layout_width="140dp"
-        android:layout_height="180dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginEnd="16dp"
-        app:cardCornerRadius="12dp"
-        app:cardElevation="8dp"
-        app:cardBackgroundColor="@color/bg_card"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
+/**
+ * SIMD-accelerated frame processor using ARM NEON intrinsics.
+ *
+ * The ENTIRE pipeline runs in native C code:
+ *   YUV_420_888 → ARGB (NEON) → Grayscale (NEON) → Sobel (NEON)
+ *
+ * This bypasses all Kotlin/JVM pixel manipulation, avoiding:
+ *   - The slow Kotlin YUV→RGB conversion loop (~100ms)
+ *   - Intermediate Bitmap allocations
+ *   - JVM array bounds checking per-pixel
+ *
+ * Expected speedup: 5-15× end-to-end vs baseline.
+ */
+class SimdProcessor : FrameProcessor {
 
-        <androidx.camera.view.PreviewView
-            android:id="@+id/previewView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+    override val mode = ExecutionMode.SIMD
 
-    </androidx.cardview.widget.CardView>
+    // Pre-allocated output buffer (resized lazily)
+    private var outputPixels: IntArray = IntArray(0)
+    private var cachedWidth = 0
+    private var cachedHeight = 0
 
-    <!-- ═══ Label on preview ═══ -->
-    <TextView
-        android:id="@+id/previewLabel"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="LIVE"
-        android:textSize="9sp"
-        android:textColor="@color/accent_cyan"
-        android:letterSpacing="0.15"
-        android:background="@drawable/label_bg"
-        android:paddingHorizontal="8dp"
-        android:paddingVertical="3dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginEnd="4dp"
-        app:layout_constraintTop_toTopOf="@id/previewCard"
-        app:layout_constraintEnd_toEndOf="@id/previewCard" />
+    /**
+     * Process a raw YUV frame entirely in native NEON code.
+     * Returns an ARGB_8888 Bitmap with the Sobel edge map.
+     */
+    fun processRaw(frame: RawFrame): Bitmap {
+        val w = frame.width
+        val h = frame.height
+        ensureBuffer(w, h)
 
-    <!-- ═══ Performance dashboard overlay (left side) ═══ -->
-    <com.cod7001.accelerate.dashboard.PerformanceDashboard
-        android:id="@+id/dashboard"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintBottom_toTopOf="@id/bottomBar" />
+        // Entire pipeline in native code (YUV → gray → Sobel)
+        val heavy = if (KernelConfig.activeKernel == KernelConfig.Kernel.HEAVY) 1 else 0
+        NeonBridge.processYuvSobelNeon(
+            frame.yPlane, frame.yStride,
+            frame.uPlane, frame.uStride,
+            frame.vPlane, frame.vStride,
+            frame.uvPixelStride,
+            outputPixels,
+            w, h,
+            heavy
+        )
 
-    <!-- ═══ Bottom bar ═══ -->
-    <LinearLayout
-        android:id="@+id/bottomBar"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:background="@color/bg_surface"
-        android:paddingTop="12dp"
-        android:paddingBottom="20dp"
-        android:paddingHorizontal="16dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        output.setPixels(outputPixels, 0, w, 0, 0, w, h)
+        return output
+    }
 
-        <!-- Divider line -->
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/border_subtle"
-            android:layout_marginBottom="12dp" />
+    /**
+     * Fallback: process from an ARGB bitmap (grayscale + Sobel in NEON).
+     * Used when a RawFrame is not available.
+     */
+    override fun process(input: Bitmap): Bitmap {
+        val w = input.width
+        val h = input.height
+        ensureBuffer(w, h)
 
-        <!-- Mode label -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="EXECUTION MODE"
-            android:textColor="@color/text_tertiary"
-            android:textSize="10sp"
-            android:letterSpacing="0.2"
-            android:layout_marginBottom="8dp"
-            android:layout_marginStart="4dp" />
+        val inputPixels = IntArray(w * h)
+        input.getPixels(inputPixels, 0, w, 0, 0, w, h)
 
-        <!-- Mode buttons -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
+        NeonBridge.processBitmapSobelNeon(inputPixels, outputPixels, w, h)
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnBaseline"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:layout_marginHorizontal="3dp"
-                android:text="Baseline"
-                android:textSize="11sp"
-                android:textAllCaps="false"
-                app:cornerRadius="10dp" />
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        output.setPixels(outputPixels, 0, w, 0, 0, w, h)
+        return output
+    }
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSimd"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:layout_marginHorizontal="3dp"
-                android:text="SIMD"
-                android:textSize="11sp"
-                android:textAllCaps="false"
-                android:enabled="true"
-                android:alpha="1.0"
-                app:cornerRadius="10dp" />
+    private fun ensureBuffer(w: Int, h: Int) {
+        if (w != cachedWidth || h != cachedHeight) {
+            outputPixels = IntArray(w * h)
+            cachedWidth = w
+            cachedHeight = h
+        }
+    }
+}
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnGpu"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:layout_marginHorizontal="3dp"
-                android:text="GPU"
-                android:textSize="11sp"
-                android:textAllCaps="false"
-                android:enabled="false"
-                android:alpha="0.35"
-                app:cornerRadius="10dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnHybrid"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:layout_marginHorizontal="3dp"
-                android:text="Hybrid"
-                android:textSize="11sp"
-                android:textAllCaps="false"
-                android:enabled="false"
-                android:alpha="0.35"
-                app:cornerRadius="10dp" />
-        </LinearLayout>
-
-    </LinearLayout>
-
-</androidx.constraintlayout.widget.ConstraintLayout>
-=======
-    <!-- Camera Preview -->
-    <androidx.camera.view.PreviewView
-        android:id="@+id/previewView"
-        android:layout_width="0dp"
-        android:layout_height="250dp"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <!-- Processed Frame -->
-    <ImageView
-        android:id="@+id/processedView"
-        android:layout_width="0dp"
-        android:layout_height="200dp"
-        android:scaleType="centerCrop"
-        app:layout_constraintTop_toBottomOf="@id/previewView"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <!-- Dashboard -->
-    <TextView
-        android:id="@+id/dashboard"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:text="Metrics Dashboard"
-        android:textColor="#FFFFFF"
-        android:padding="8dp"
-        app:layout_constraintTop_toBottomOf="@id/processedView"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <!-- Buttons -->
-    <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        app:layout_constraintTop_toBottomOf="@id/dashboard"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
-
-        <Button
-            android:id="@+id/btnBaseline"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Baseline" />
-
-        <Button
-            android:id="@+id/btnSimd"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="SIMD" />
-
-        <Button
-            android:id="@+id/btnGpu"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="GPU" />
-
-        <Button
-            android:id="@+id/btnHybrid"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Hybrid" />
-
-    </LinearLayout>
-
-</androidx.constraintlayout.widget.ConstraintLayout>
->>>>>>> Stashed changes
