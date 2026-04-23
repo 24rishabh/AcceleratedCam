@@ -497,6 +497,14 @@ void bilateral_5x5(
 }
 
 
+/* ═══════════════════════════════════════════════════════════════
+ *  5. Threshold (on Sobel output — binary edge map)
+ *
+ *  NEON processes 16 pixels per iteration.
+ *  Any pixel with magnitude > threshold → 255 (white)
+ *  Otherwise → 0 (black)
+ * ═══════════════════════════════════════════════════════════════ */
+
 void threshold_neon(
     uint32_t* argb_buf,
     int num_pixels,
